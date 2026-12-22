@@ -1,6 +1,21 @@
 import streamlit as st
 import pandas as pd
 
+# Bank "New Matrix" (Lump Sum 1 month only): principal waiver % for principal > 0, by ageing above (yrs)
+NEW_MATRIX_TIERS_CC = [(20, 40, "> 20 yrs"), (15, 30, ">15-20 yrs"), (10, 20, ">10-15 yrs"), (7, 10, ">7-10 yrs")]
+
+def get_new_matrix_waiver_cc(years_since_co, principal_outstanding):
+    """New Matrix waivers, or None if ageing <= 7 yrs (normal rates apply). Fees, interest, late & op cost: 100%."""
+    for above, pct, tier in NEW_MATRIX_TIERS_CC:
+        if years_since_co > above:
+            return {
+                'principalWaiverPercent': pct if principal_outstanding > 0 else 0,
+                'bankFeeWaiverPercent': 100,
+                'interestWaiverPercent': 100,
+                'tier': tier
+            }
+    return None
+
 def get_waiver_percentage(settlement_type, repayment_period, ageing_classification, principal_outstanding): 
     # """Returns: dict: {'bankFeeWaiverPercent': %, 'interestWaiverPercent': %}"""
     
@@ -134,6 +149,7 @@ def run_credit_card_calculator(cif_data):
     
     ageing_classification = "N/A"
     latest_writeoff_date = None
+    years_diff = None
     if 'Write Off Date' in cif_data and not cif_data['Write Off Date'].dropna().empty:
         latest_writeoff_date = pd.to_datetime(cif_data['Write Off Date']).max()
         years_diff = (pd.Timestamp.today() - latest_writeoff_date).days / 365
@@ -152,11 +168,12 @@ def run_credit_card_calculator(cif_data):
     with col2:
         st.metric("Total Current Outstanding Balance", f"{current_os_balance:,.2f}")
     with col3:
-        st.metric("Ageing from Charge Off Date", ageing_classification,
+        st.metric("Ageing from Charge Off Date",
+                ageing_classification if years_diff is None else f"{ageing_classification} ({years_diff:.1f} yrs)",
                 help=f"Latest Write Off Date: {latest_writeoff_date.date() if latest_writeoff_date else 'N/A'}")
     
     # --- SETTLEMENT TYPE AND REPAYMENT PERIOD DROPDOWN  --- #
-    col1, col2 = st.columns(2)
+    col1, col2, col3 = st.columns(3)
     with col1:
         # Dropdown 1: Settlement Type
         settlement_type = st.selectbox(
@@ -180,11 +197,36 @@ def run_credit_card_calculator(cif_data):
             key="repayment_period_cc"
         )
 
+    with col3:
+        campaign = st.selectbox(
+            "Waiver Campaign",
+            options=["Normal", "New Matrix"],
+            disabled=(settlement_type != "Lump Sum"),
+            help="New Matrix applies to 1-month Lump Sum with ageing above 7 years.",
+            key="waiver_campaign_cc"
+        )
+    if settlement_type != "Lump Sum":
+        campaign = "Normal"  # disabled selectbox keeps its old value
+
     if not repayment_period:
         return
-    
+
     # --- WAIVER PERCENTAGE & INTEREST CALCULATION --- #
-    waivers = get_waiver_percentage(settlement_type, repayment_period, ageing_classification, principal_outstanding)
+    waivers = None
+    if campaign == "New Matrix":
+        if repayment_period != "1 month":
+            st.warning("New Matrix applies to 1-month Lump Sum only. Normal rates used.", icon="⚠️")
+        elif years_diff is None:
+            st.warning("No Write Off Date found, so ageing can't be determined. Normal rates used.", icon="⚠️")
+        else:
+            waivers = get_new_matrix_waiver_cc(years_diff, principal_outstanding)
+            if waivers:
+                st.info(f"New Matrix applied ({waivers['tier']})")
+            else:
+                st.info(f"Ageing {years_diff:.1f} yrs: New Matrix starts above 7 years. Normal rates used.")
+    if waivers is None:
+        waivers = get_waiver_percentage(settlement_type, repayment_period, ageing_classification, principal_outstanding)
+    principal_waiver_pct = waivers.get('principalWaiverPercent', 0)
     bank_fee_waiver_percent_display = f"{waivers['bankFeeWaiverPercent']}%"
     interest_waiver_percent_display = f"{waivers['interestWaiverPercent']}%"
     
@@ -211,7 +253,7 @@ def run_credit_card_calculator(cif_data):
     with cols[6]:
         st.metric("Waiver % in Late Charges", "100%")
     with cols[7]:
-        st.metric("Waiver in Principal", "0%")
+        st.metric("Waiver in Principal", f"{principal_waiver_pct}%")
 
     # --- REPAYMENT PERIOD IN MONTHS --- #
     default_repayment_months = 1 # Default to 1 month
@@ -314,6 +356,7 @@ def run_credit_card_calculator(cif_data):
     # --- BANK SETTLEMENT MATRIX CALCULATION --- #
     bankFeeWaiverPercent = waivers['bankFeeWaiverPercent'] / 100
     interestWaiverPercent = waivers['interestWaiverPercent'] / 100
+    principalWaiverPercent = principal_waiver_pct / 100
 
     # Formula from Excel:
     # Bank Settlement Matrix (Amount) = (AS*(1-AV)) + (AT*(1-AW)) + (AU*(1-AX)) + AY*((1-AZ)) + BA + BB
@@ -321,7 +364,7 @@ def run_credit_card_calculator(cif_data):
         (projected_interest_60 * (1 - interestWaiverPercent)) +
         (projected_late_fee_30 * (1 - 1)) +  # (1-100%) is 0, so this term becomes 0
         (projected_bank_fees_10 * (1 - bankFeeWaiverPercent)) +
-        (principal_outstanding * (1 - 0)) +  # (1-0%) is 1, so this term becomes principal_outstanding
+        (principal_outstanding * (1 - principalWaiverPercent)) +
         operating_cost_principal_pos +
         operating_cost_principal_neg
     )
@@ -362,7 +405,8 @@ def run_credit_card_calculator(cif_data):
             f"= RM{projected_bank_fees_10 * (1 - bankFeeWaiverPercent):,.2f}\n\n"
             
             f"4. Principal Outstanding:\n"
-            f"   RM{principal_outstanding:,.2f} * (1 - 0% Waiver) = RM{principal_outstanding:,.2f}\n\n"
+            f"   RM{principal_outstanding:,.2f} * (1 - {principalWaiverPercent*100:.0f}% Waiver) "
+            f"= RM{principal_outstanding * (1 - principalWaiverPercent):,.2f}\n\n"
             
             f"5. Operating Costs:\n"
             f"   - Principal > 0: RM{operating_cost_principal_pos:,.2f}\n"
