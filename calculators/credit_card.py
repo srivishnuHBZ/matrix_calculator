@@ -154,14 +154,17 @@ def build_export_cc(cif_data, f, password):
         "A2": 1, "B2": "PROCLASS", "C2": now.replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0),
         "D2": "AM" if now.hour < 12 else "PM",
         "E2": str(cif_data["CIF No."].iloc[0]),
-        "F2": _first_col(cif_data, "name"),
+        "F2": f["name"] or None,
         "G2": "/".join(cif_data["Account No"].astype(str).unique()),
-        "H2": _first_col(cif_data, "card"),
+        "H2": f["cards"] or None,
         "I2": f["write_off_date"].to_pydatetime() if f["write_off_date"] is not None else None,
         "J2": limit,
         "K2": f["principal"], "L2": f["current_os"],
         "P2": "LUMP SUM" if f["settlement_type"] == "Lump Sum" else "ATP",
         "Q2": f["proposed"], "S2": f["months"], "U2": f["proposed"] / f["months"],
+        "T2": datetime.combine(f["tier1_start"], datetime.min.time()) if f["tier1_start"] else None,
+        "Z2": "N", "AA2": "NIL", "AB2": "NIL", "AC2": "NIL", "AD2": "NIL", "AE2": "NIL", "AF2": "SAVING",
+        "AI2": "Y", "AJ2": "NO", "AK2": "NO",
         "AG2": f["contact"] or None, "AH2": f["email"] or None,
         "AV2": f["interest_pct"], "AW2": 1, "AX2": f["fee_pct"], "AZ2": f["principal_pct"],
         # App's operating costs are user-editable, so write values over the template's BA formula.
@@ -175,6 +178,27 @@ def build_export_cc(cif_data, f, password):
     plain.seek(0)
     OOXMLFile(plain).encrypt(password, enc)
     return enc.getvalue(), f"PROCLASS- CC WAIVED & CLOSED DATED {now:%d.%m.%Y}.xlsx"
+
+@st.dialog("Export to Excel")
+def export_dialog_cc(cif_data, figures):
+    # Text inputs only commit on Enter/blur, so a direct download could miss the last typed value.
+    # Submitting the form commits everything first; the file is built from those values.
+    with st.form("export_cc", border=False):
+        name = st.text_input("Cardholder Name", value=_first_col(cif_data, "name") or "")
+        cards = st.text_input("Card Numbers", value=_first_col(cif_data, "card") or "", help="Separate multiple cards with /")
+        tier1_start = st.date_input("Tier 1 Start Date", value=None, format="DD/MM/YYYY")
+        contact = st.text_input("Customer's Contact Number (optional)")
+        email = st.text_input("Customer's Email Address (optional)")
+        prepared = st.form_submit_button("📄 Prepare File", width='stretch')
+    if prepared:
+        password = st.secrets.get("EXPORT_PASSWORD")
+        if not password:
+            st.error("Export disabled: EXPORT_PASSWORD is not set in Streamlit secrets.")
+            return
+        data, file_name = build_export_cc(cif_data, {**figures, "name": name.strip(), "cards": cards.strip(),
+                                                     "tier1_start": tier1_start, "contact": contact.strip(), "email": email.strip()}, password)
+        st.download_button("📥 Download Excel", data=data, file_name=file_name, on_click="ignore", type="primary",
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width='stretch')
 
 def validate_columns(cif_data):
     """Validate that required columns exist for Credit Card calculations"""
@@ -477,26 +501,14 @@ def run_credit_card_calculator(cif_data):
         )
 
     # --- EXPORT --- #
-    col_contact, col_email, col_export = st.columns(3)
-    with col_contact:
-        contact = st.text_input("Customer's Contact Number (optional)", key="contact_number_cc").strip()
-    with col_email:
-        email = st.text_input("Customer's Email Address (optional)", key="email_cc").strip()
-    with col_export:
-        password = st.secrets.get("EXPORT_PASSWORD")
-        if not password:
-            st.error("Export disabled: EXPORT_PASSWORD is not set in Streamlit secrets.")
-        else:
-            data, file_name = build_export_cc(cif_data, {
-                "write_off_date": latest_writeoff_date, "principal": principal_outstanding, "current_os": current_os_balance,
-                "settlement_type": settlement_type, "proposed": proposed_settlement_amount, "months": repayment_period_months,
-                "contact": contact, "email": email, "interest_pct": interestWaiverPercent, "fee_pct": bankFeeWaiverPercent,
-                "principal_pct": principalWaiverPercent, "op_pos": operating_cost_principal_pos, "op_neg": operating_cost_principal_neg,
-            }, password)
-            st.download_button("📥 Export to Excel", data=data, file_name=file_name,
-                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                               width='stretch', disabled=proposed_settlement_amount <= 0,
-                               help="Enter a Proposed Settlement Amount to enable export.")
+    if st.button("📄 Export to Excel", disabled=proposed_settlement_amount <= 0,
+                 help="Enter a Proposed Settlement Amount to enable export."):
+        export_dialog_cc(cif_data, {
+            "write_off_date": latest_writeoff_date, "principal": principal_outstanding, "current_os": current_os_balance,
+            "settlement_type": settlement_type, "proposed": proposed_settlement_amount, "months": repayment_period_months,
+            "interest_pct": interestWaiverPercent, "fee_pct": bankFeeWaiverPercent, "principal_pct": principalWaiverPercent,
+            "op_pos": operating_cost_principal_pos, "op_neg": operating_cost_principal_neg,
+        })
 
     with col_as_per_bank:
         # --- BANK MATRIX & METRICS STYLING --- #
