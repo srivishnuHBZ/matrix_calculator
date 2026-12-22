@@ -1,3 +1,9 @@
+import io
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+from msoffcrypto.format.ooxml import OOXMLFile
+import openpyxl
 import streamlit as st
 import pandas as pd
 from shared.rates import get_rates, lookup_rates
@@ -126,6 +132,49 @@ def _builtin_waiver_cc(settlement_type, repayment_period, ageing_classification,
                 return {'bankFeeWaiverPercent': 25, 'interestWaiverPercent': 100}
     
     return {'bankFeeWaiverPercent': 0, 'interestWaiverPercent': 0}
+
+EXPORT_TEMPLATE = Path(__file__).resolve().parent.parent / "templates" / "cc_export_template.xlsx"
+
+def _first_col(cif_data, *keywords):
+    """Unique values of the first column whose name contains a keyword, joined by '/'."""
+    for col in cif_data.columns:
+        if any(k in col.lower() for k in keywords):
+            vals = cif_data[col].dropna().astype(str).str.strip().unique()
+            return "/".join(v for v in vals if v) or None
+    return None
+
+def build_export_cc(cif_data, f, password):
+    """Fill row 2 of the bank's CC waiver template. Formula cells in the template are kept so Excel recalculates them."""
+    wb = openpyxl.load_workbook(EXPORT_TEMPLATE)
+    ws = wb["CC"]
+    now = datetime.now(ZoneInfo("Asia/Kuala_Lumpur"))
+    # shortcut: name/card/limit columns found by keyword since the CC upload layout isn't fixed; pin exact names once known.
+    limit = pd.to_numeric(cif_data[c], errors="coerce").sum() if (c := next((c for c in cif_data.columns if "limit" in c.lower()), None)) else None
+    values = {
+        "A2": 1, "B2": "PROCLASS", "C2": now.replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0),
+        "D2": "AM" if now.hour < 12 else "PM",
+        "E2": str(cif_data["CIF No."].iloc[0]),
+        "F2": _first_col(cif_data, "name"),
+        "G2": "/".join(cif_data["Account No"].astype(str).unique()),
+        "H2": _first_col(cif_data, "card"),
+        "I2": f["write_off_date"].to_pydatetime() if f["write_off_date"] is not None else None,
+        "J2": limit,
+        "K2": f["principal"], "L2": f["current_os"],
+        "P2": "LUMP SUM" if f["settlement_type"] == "Lump Sum" else "ATP",
+        "Q2": f["proposed"], "S2": f["months"], "U2": f["proposed"] / f["months"],
+        "AG2": f["contact"] or None, "AH2": f["email"] or None,
+        "AV2": f["interest_pct"], "AW2": 1, "AX2": f["fee_pct"], "AZ2": f["principal_pct"],
+        # App's operating costs are user-editable, so write values over the template's BA formula.
+        "BA2": f["op_pos"], "BB2": f["op_neg"],
+    }
+    for ref, v in values.items():
+        ws[ref].value = v
+    wb.calculation.fullCalcOnLoad = True
+    plain, enc = io.BytesIO(), io.BytesIO()
+    wb.save(plain)
+    plain.seek(0)
+    OOXMLFile(plain).encrypt(password, enc)
+    return enc.getvalue(), f"PROCLASS- CC WAIVED & CLOSED DATED {now:%d.%m.%Y}.xlsx"
 
 def validate_columns(cif_data):
     """Validate that required columns exist for Credit Card calculations"""
@@ -426,6 +475,28 @@ def run_credit_card_calculator(cif_data):
             f"RM{bank_settlement_matrix_amount:,.2f}",
             help=calculation_steps
         )
+
+    # --- EXPORT --- #
+    col_contact, col_email, col_export = st.columns(3)
+    with col_contact:
+        contact = st.text_input("Customer's Contact Number (optional)", key="contact_number_cc").strip()
+    with col_email:
+        email = st.text_input("Customer's Email Address (optional)", key="email_cc").strip()
+    with col_export:
+        password = st.secrets.get("EXPORT_PASSWORD")
+        if not password:
+            st.error("Export disabled: EXPORT_PASSWORD is not set in Streamlit secrets.")
+        else:
+            data, file_name = build_export_cc(cif_data, {
+                "write_off_date": latest_writeoff_date, "principal": principal_outstanding, "current_os": current_os_balance,
+                "settlement_type": settlement_type, "proposed": proposed_settlement_amount, "months": repayment_period_months,
+                "contact": contact, "email": email, "interest_pct": interestWaiverPercent, "fee_pct": bankFeeWaiverPercent,
+                "principal_pct": principalWaiverPercent, "op_pos": operating_cost_principal_pos, "op_neg": operating_cost_principal_neg,
+            }, password)
+            st.download_button("📥 Export to Excel", data=data, file_name=file_name,
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                               width='stretch', disabled=proposed_settlement_amount <= 0,
+                               help="Enter a Proposed Settlement Amount to enable export.")
 
     with col_as_per_bank:
         # --- BANK MATRIX & METRICS STYLING --- #
