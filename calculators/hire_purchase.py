@@ -1,6 +1,23 @@
 import streamlit as st
 import pandas as pd
 
+# Bank waiver campaigns (Lump Sum only). Principal & Other Charges waiver % by ageing: (<=5 yrs, 5-10 yrs, >10 yrs)
+CAMPAIGN_RATES_HP = {
+    "Aggressive Waiver": (15, 25, 45),
+    "Super Aggressive": (25, 45, 65),
+}
+
+def get_campaign_waiver_hp(campaign, years_since_co):
+    """Campaign waivers: Principal & Other Charges by ageing tier; Interest & Late Charges always 100%."""
+    low, mid, high = CAMPAIGN_RATES_HP[campaign]
+    pct = low if years_since_co <= 5 else mid if years_since_co <= 10 else high
+    return {
+        'principalWaiverPercent': pct,
+        'bankFeeWaiverPercent': pct,
+        'interestWaiverPercent': 100,
+        'lateChargesWaiverPercent': 100
+    }
+
 def get_waiver_percentage_hp(settlement_type, repayment_period, ageing_classification, principal_outstanding):
     """Returns: dict: {'principalWaiverPercent': %, 'bankFeeWaiverPercent': %, 'interestWaiverPercent': %, 'lateChargesWaiverPercent': %}"""
     
@@ -210,6 +227,7 @@ def run_hire_purchase_calculator(cif_data):
     # Ageing Classification
     ageing_classification = "N/A"
     latest_writeoff_date = None
+    years_diff = None
     writeoff_col = col_map['Write Off Date']
     
     if writeoff_col in cif_data and not cif_data[writeoff_col].dropna().empty:
@@ -238,13 +256,14 @@ def run_hire_purchase_calculator(cif_data):
         flag_display = "Yes" if islamic_flag else "No"
         st.metric("Islamic Flag", flag_display)
     with col7:
-        st.metric("Ageing from Charge Off Date", ageing_classification,
+        st.metric("Ageing from Charge Off Date",
+                ageing_classification if years_diff is None else f"{ageing_classification} ({years_diff:.1f} yrs)",
                 help=f"Latest Write Off Date: {latest_writeoff_date.date() if latest_writeoff_date else 'N/A'}")
     
     st.markdown("---")
     
     # --- SETTLEMENT TYPE AND REPAYMENT PERIOD DROPDOWN --- #
-    col1, col2 = st.columns(2)
+    col1, col2, col3 = st.columns(3)
     with col1:
         settlement_type = st.selectbox(
             "Proposed Settlement Type",
@@ -266,11 +285,31 @@ def run_hire_purchase_calculator(cif_data):
             key="repayment_period_hp"
         )
 
+    with col3:
+        campaign = st.selectbox(
+            "Waiver Campaign",
+            options=["Normal"] + list(CAMPAIGN_RATES_HP),
+            disabled=(settlement_type != "Lump Sum"),
+            help="Bank campaign rates apply to Lump Sum only.",
+            key="waiver_campaign_hp"
+        )
+    if settlement_type != "Lump Sum":
+        campaign = "Normal"  # disabled selectbox keeps its old value
+
     if not repayment_period:
         return
-    
+
     # --- WAIVER PERCENTAGE CALCULATION --- #
-    waivers = get_waiver_percentage_hp(settlement_type, repayment_period, ageing_classification, principal_outstanding)
+    if campaign != "Normal" and years_diff is None:
+        st.warning("No Write Off Date found, so campaign ageing can't be determined. Using Normal waiver rates.")
+        campaign = "Normal"
+
+    if campaign == "Normal":
+        waivers = get_waiver_percentage_hp(settlement_type, repayment_period, ageing_classification, principal_outstanding)
+    else:
+        waivers = get_campaign_waiver_hp(campaign, years_diff)
+        tier = "<= 5 yrs" if years_diff <= 5 else "5 - 10 yrs" if years_diff <= 10 else "> 10 yrs"
+        st.info(f"Campaign applied: **{campaign}** ({tier})")
     
     # Display waivers
     st.markdown("### Waiver Percentages")
@@ -377,7 +416,7 @@ def run_hire_purchase_calculator(cif_data):
     # Operating Cost 5%
     
     bank_settlement_matrix_amount = (
-        principal_outstanding +
+        (principal_outstanding * (1 - principalWaiverPercent)) +
         (interest_profit * (1 - interestWaiverPercent)) +
         (others_charges * (1 - bankFeeWaiverPercent)) +
         (projected_late_payment * (1 - lateChargesWaiverPercent)) +
