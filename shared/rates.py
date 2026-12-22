@@ -6,6 +6,7 @@ import streamlit as st
 
 MYT = timezone(timedelta(hours=8))  # Malaysia has no DST, so a fixed offset is exact
 SHEET_ID = "174gTvy4h4xixdQ6C0eod6wTF_dwSLfq5Y1porh8i4DI"
+SHEET_URL = f"https://docs.google.com/spreadsheets/d/{SHEET_ID}/edit"
 COLUMN_KEYS = {
     "Principal Waiver (%)": "principalWaiverPercent",
     "Bank Fee Waiver (%)": "bankFeeWaiverPercent",
@@ -53,7 +54,7 @@ def parse_tabs(tabs):
     }
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+@st.cache_data(show_spinner=False)
 def _fetch_rates():
     client = gspread.service_account_from_dict(dict(st.secrets["gcp_service_account"]))
     book = client.open_by_key(SHEET_ID)
@@ -69,7 +70,7 @@ def refresh_rates():
 
 
 def get_rates():
-    """Rates from the sheet (cached 5 min), or None so callers use their built-in rates."""
+    """Rates from the sheet (cached until refreshed), or None so callers use their built-in rates."""
     try:
         return _fetch_rates()
     except Exception as e:  # missing secrets, no access, network, or a malformed tab
