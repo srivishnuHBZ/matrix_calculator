@@ -1,7 +1,13 @@
 import streamlit as st
 import pandas as pd
+from shared.rates import lookup_rates
 
 def get_waiver_percentage_pl(settlement_type, repayment_period, ageing_classification, principal_outstanding):
+    """Sheet rate if available, else built-in. Built-in always runs so its warnings still show."""
+    builtin = _builtin_waiver_pl(settlement_type, repayment_period, ageing_classification, principal_outstanding)
+    return lookup_rates("PL", principal_outstanding > 0, settlement_type, ageing_classification, repayment_period) or builtin
+
+def _builtin_waiver_pl(settlement_type, repayment_period, ageing_classification, principal_outstanding):
     """Returns: dict: {'principalWaiverPercent': %, 'bankFeeWaiverPercent': %, 'interestWaiverPercent': %, 'lateChargesWaiverPercent': %}"""
     
     has_principal = principal_outstanding > 0

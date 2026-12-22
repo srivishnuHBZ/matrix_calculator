@@ -1,22 +1,30 @@
 import streamlit as st
 import pandas as pd
+from shared.rates import get_rates, lookup_rates
 
-# Bank "New Matrix" (Lump Sum 1 month only): principal waiver % for principal > 0, by ageing above (yrs)
-NEW_MATRIX_TIERS_CC = [(20, 40, "> 20 yrs"), (15, 30, ">15-20 yrs"), (10, 20, ">10-15 yrs"), (7, 10, ">7-10 yrs")]
+# Built-in fallback for the sheet's "CC Campaigns" tab. Bank "New Matrix" (Lump Sum 1 month only):
+# (ageing above yrs, principal waiver % for principal > 0, tier, bank fee %, interest %)
+NEW_MATRIX_TIERS_CC = [(20, 40, "> 20 yrs", 100, 100), (15, 30, ">15-20 yrs", 100, 100), (10, 20, ">10-15 yrs", 100, 100), (7, 10, ">7-10 yrs", 100, 100)]
 
 def get_new_matrix_waiver_cc(years_since_co, principal_outstanding):
-    """New Matrix waivers, or None if ageing <= 7 yrs (normal rates apply). Fees, interest, late & op cost: 100%."""
-    for above, pct, tier in NEW_MATRIX_TIERS_CC:
+    """New Matrix waivers, or None if ageing is below the lowest tier (normal rates apply)."""
+    rates = get_rates()
+    for above, pct, tier, fee, interest in (rates["cc_campaign"] if rates else NEW_MATRIX_TIERS_CC):
         if years_since_co > above:
             return {
                 'principalWaiverPercent': pct if principal_outstanding > 0 else 0,
-                'bankFeeWaiverPercent': 100,
-                'interestWaiverPercent': 100,
+                'bankFeeWaiverPercent': fee,
+                'interestWaiverPercent': interest,
                 'tier': tier
             }
     return None
 
-def get_waiver_percentage(settlement_type, repayment_period, ageing_classification, principal_outstanding): 
+def get_waiver_percentage(settlement_type, repayment_period, ageing_classification, principal_outstanding):
+    """Sheet rate if available, else built-in. Built-in always runs so its warnings still show."""
+    builtin = _builtin_waiver_cc(settlement_type, repayment_period, ageing_classification, principal_outstanding)
+    return lookup_rates("CC", principal_outstanding > 0, settlement_type, ageing_classification, repayment_period) or builtin
+
+def _builtin_waiver_cc(settlement_type, repayment_period, ageing_classification, principal_outstanding):
     # """Returns: dict: {'bankFeeWaiverPercent': %, 'interestWaiverPercent': %}"""
     
     has_principal = principal_outstanding > 0

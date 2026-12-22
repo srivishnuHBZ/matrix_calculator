@@ -1,24 +1,35 @@
 import streamlit as st
 import pandas as pd
+from shared.rates import get_rates, lookup_rates
 
-# Bank waiver campaigns (Lump Sum only). Principal & Other Charges waiver % by ageing: (<=5 yrs, 5-10 yrs, >10 yrs)
+# Built-in fallback for the sheet's "HP Campaigns" tab (Lump Sum only).
+# Principal & Other Charges waiver % by ageing (<=5 yrs, 5-10 yrs, >10 yrs), then Interest & Late Charges %
 CAMPAIGN_RATES_HP = {
-    "Aggressive Waiver": (15, 25, 45),
-    "Super Aggressive": (25, 45, 65),
+    "Aggressive Waiver": (15, 25, 45, 100),
+    "Super Aggressive": (25, 45, 65, 100),
 }
 
+def campaign_rates_hp():
+    rates = get_rates()
+    return rates["hp_campaign"] if rates else CAMPAIGN_RATES_HP
+
 def get_campaign_waiver_hp(campaign, years_since_co):
-    """Campaign waivers: Principal & Other Charges by ageing tier; Interest & Late Charges always 100%."""
-    low, mid, high = CAMPAIGN_RATES_HP[campaign]
+    """Campaign waivers: Principal & Other Charges by ageing tier; Interest & Late Charges flat."""
+    low, mid, high, interest = campaign_rates_hp()[campaign]
     pct = low if years_since_co <= 5 else mid if years_since_co <= 10 else high
     return {
         'principalWaiverPercent': pct,
         'bankFeeWaiverPercent': pct,
-        'interestWaiverPercent': 100,
-        'lateChargesWaiverPercent': 100
+        'interestWaiverPercent': interest,
+        'lateChargesWaiverPercent': interest
     }
 
 def get_waiver_percentage_hp(settlement_type, repayment_period, ageing_classification, principal_outstanding):
+    """Sheet rate if available, else built-in. Built-in always runs so its warnings still show."""
+    builtin = _builtin_waiver_hp(settlement_type, repayment_period, ageing_classification, principal_outstanding)
+    return lookup_rates("HP", principal_outstanding > 0, settlement_type, ageing_classification, repayment_period) or builtin
+
+def _builtin_waiver_hp(settlement_type, repayment_period, ageing_classification, principal_outstanding):
     """Returns: dict: {'principalWaiverPercent': %, 'bankFeeWaiverPercent': %, 'interestWaiverPercent': %, 'lateChargesWaiverPercent': %}"""
     
     has_principal = principal_outstanding > 0
@@ -288,7 +299,7 @@ def run_hire_purchase_calculator(cif_data):
     with col3:
         campaign = st.selectbox(
             "Waiver Campaign",
-            options=["Normal"] + list(CAMPAIGN_RATES_HP),
+            options=["Normal"] + list(campaign_rates_hp()),
             disabled=(settlement_type != "Lump Sum"),
             help="Bank campaign rates apply to Lump Sum only.",
             key="waiver_campaign_hp"
