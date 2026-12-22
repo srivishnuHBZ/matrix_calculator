@@ -1,7 +1,10 @@
 """Waiver rates read from the Google Sheet. Calculators fall back to their built-in rates when it can't be read."""
+from datetime import datetime, timedelta, timezone
+
 import gspread
 import streamlit as st
 
+MYT = timezone(timedelta(hours=8))  # Malaysia has no DST, so a fixed offset is exact
 SHEET_ID = "174gTvy4h4xixdQ6C0eod6wTF_dwSLfq5Y1porh8i4DI"
 COLUMN_KEYS = {
     "Principal Waiver (%)": "principalWaiverPercent",
@@ -54,7 +57,15 @@ def parse_tabs(tabs):
 def _fetch_rates():
     client = gspread.service_account_from_dict(dict(st.secrets["gcp_service_account"]))
     book = client.open_by_key(SHEET_ID)
-    return parse_tabs({ws.title: ws.get_all_values() for ws in book.worksheets()})
+    rates = parse_tabs({ws.title: ws.get_all_values() for ws in book.worksheets()})
+    rates["pulled_at"] = datetime.now(MYT)
+    return rates
+
+
+def refresh_rates():
+    """Drop the cached rates so the next get_rates() pulls from the sheet again."""
+    _fetch_rates.clear()
+    st.session_state.pop("rates_sheet_warned", None)
 
 
 def get_rates():

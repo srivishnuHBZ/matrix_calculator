@@ -11,6 +11,7 @@ from shared.data_handler import (
 from calculators.credit_card import run_credit_card_calculator
 from calculators.personal_financing import run_personal_financing_calculator
 from calculators.hire_purchase import run_hire_purchase_calculator
+from shared.rates import get_rates, refresh_rates
 
 # Configure page
 st.set_page_config(
@@ -21,6 +22,14 @@ st.set_page_config(
 
 # Initialize session state
 initialize_session_state()
+
+# Top-right: pull latest rates from the Google Sheet, and show when they were last pulled
+_, rates_col = st.columns([5, 1])
+with rates_col:
+    if st.button("🔄 Refresh rates", help="Pull the latest rates from the Google Sheet", width="stretch"):
+        refresh_rates()
+    rates = get_rates()
+    st.caption(f"Last pulled: {rates['pulled_at']:%d %b %Y, %I:%M %p} MYT" if rates else "Sheet unavailable, using built-in rates")
 
 st.markdown(
     """
