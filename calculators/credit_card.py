@@ -1,6 +1,10 @@
 import io
+import math
+import re
+import zipfile
 from datetime import datetime
 from pathlib import Path
+from xml.sax.saxutils import escape
 from zoneinfo import ZoneInfo
 from msoffcrypto.format.ooxml import OOXMLFile
 import openpyxl
@@ -143,6 +147,37 @@ def _first_col(cif_data, *keywords):
             return "/".join(v for v in vals if v) or None
     return None
 
+def _xl_num(x):
+    """Number as Excel shows it when joined into text with & (2000 -> '2000', 2000.5 -> '2000.5')."""
+    return f"{x:.15g}"
+
+def _yearfrac_30_360(d1, d2):
+    """Excel YEARFRAC basis 0 (US 30/360), d1 <= d2."""
+    last_feb = lambda d: d.month == 2 and (d + pd.Timedelta(days=1)).month == 3
+    a, b = d1.day, d2.day
+    if a == 31 and b == 31: a = b = 30
+    elif a == 31: a = 30
+    elif a == 30 and b == 31: b = 30
+    elif last_feb(d1) and last_feb(d2): a = b = 30
+    elif last_feb(d1): a = 30
+    return ((d2.year - d1.year) * 360 + (d2.month - d1.month) * 30 + (b - a)) / 360
+
+def _cache_formula_values(xlsx, cached):
+    """Write cached results into the empty <v> of formula cells openpyxl saved; formulas are kept."""
+    zin, out = zipfile.ZipFile(xlsx), io.BytesIO()
+    sheet = "xl/worksheets/sheet1.xml"
+    xml = zin.read(sheet).decode()
+    for ref, v in cached.items():
+        attr = ' t="str"' if isinstance(v, str) else ""
+        xml, n = re.subn(rf'<c r="{ref}"([^>]*)><f>(.*?)</f><v\s*/?>(?:</v>)?',
+                         lambda m: f'<c r="{ref}"{m[1]}{attr}><f>{m[2]}</f><v>{escape(str(v))}</v>', xml, count=1)
+        assert n == 1, f"formula cell {ref} not found in template"
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zout:
+        for item in zin.infolist():
+            zout.writestr(item, xml if item.filename == sheet else zin.read(item.filename))
+    out.seek(0)
+    return out
+
 def build_export_cc(cif_data, f, password):
     """Fill row 2 of the bank's CC waiver template. Formula cells in the template are kept so Excel recalculates them."""
     wb = openpyxl.load_workbook(EXPORT_TEMPLATE)
@@ -175,7 +210,21 @@ def build_export_cc(cif_data, f, password):
     wb.calculation.fullCalcOnLoad = True
     plain, enc = io.BytesIO(), io.BytesIO()
     wb.save(plain)
-    plain.seek(0)
+    # Protected View (downloaded files) shows formula cells blank unless a cached value is stored, so mirror the template's math.
+    K, L, Q, S = f["principal"], f["current_os"], f["proposed"], f["months"]
+    I, C = values["I2"], values["C2"]
+    AR = L - K
+    N = L * 0.18 * 31 / 365 * (S + 6)
+    BC = AR * 0.6 * (1 - f["interest_pct"]) + AR * 0.1 * (1 - f["fee_pct"]) + K * (1 - f["principal_pct"]) + f["op_pos"] + f["op_neg"]
+    plain = _cache_formula_values(plain, {
+        "M2": AR, "N2": N, "O2": L + N, "R2": L + N - Q, "AR2": AR, "AS2": AR * 0.6, "AT2": AR * 0.3, "AU2": AR * 0.1,
+        "AY2": K, "BC2": BC, "BD2": "Yes" if Q >= BC else "No",
+        "AL2": f"Recommend to accept RM {_xl_num(Q)}" + (
+            " as full and final settlement." if (K == 0 and S == 1) or (not (K == 0 and S > 1) and values["P2"] == "LUMP SUM")
+            else (" \xa0in " if K == 0 and S > 1 else " in ") + f"{_xl_num(S)} installments as full and final settlement."),
+        **({} if not isinstance(I, datetime) else {"BE2": (BE := math.ceil(round(_yearfrac_30_360(*sorted([I, C])) * 12, 9))),
+                                                   "BF2": f"{BE // 12} years and {BE % 12} months"}),
+    })
     OOXMLFile(plain).encrypt(password, enc)
     return enc.getvalue(), f"PROCLASS- CC WAIVED & CLOSED DATED {now:%d.%m.%Y}.xlsx"
 
