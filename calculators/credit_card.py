@@ -228,26 +228,37 @@ def build_export_cc(cif_data, f, password):
     OOXMLFile(plain).encrypt(password, enc)
     return enc.getvalue(), f"PROCLASS- CC WAIVED & CLOSED DATED {now:%d.%m.%Y}.xlsx"
 
-@st.dialog("Export to Excel")
+@st.dialog("Export to Excel", width="large", dismissible=False)
 def export_dialog_cc(cif_data, figures):
     # Text inputs only commit on Enter/blur, so a direct download could miss the last typed value.
     # Submitting the form commits everything first; the file is built from those values.
-    with st.form("export_cc", border=False):
-        name = st.text_input("Cardholder Name", value=_first_col(cif_data, "name") or "")
-        cards = st.text_input("Card Numbers", value=_first_col(cif_data, "card") or "", help="Separate multiple cards with /")
-        tier1_start = st.date_input("Tier 1 Start Date", value=None, format="DD/MM/YYYY")
-        contact = st.text_input("Customer's Contact Number (optional)")
-        email = st.text_input("Customer's Email Address (optional)")
-        prepared = st.form_submit_button("📄 Prepare File", width='stretch')
+    # Non-dismissible dialogs lose the built-in X, so pin our own close button in its spot and centre the dialog vertically.
+    st.html("""<style>
+    div[data-testid="stDialog"] div:has(> div[role="dialog"]) { align-items: center; min-height: 100%; }
+    div[role="dialog"] .st-key-export_cc_close { position: absolute; top: 1.4rem; right: 1.75rem; width: auto; z-index: 1; }
+    </style>""")
+    if st.button("✕", key="export_cc_close", type="tertiary", help="Close"):
+        st.rerun()  # full rerun closes the dialog
+    st.caption("Check the details below, then prepare the file.")
+    with st.form("export_cc"):
+        c1, c2 = st.columns(2)
+        name = c1.text_input("Cardholder Name", value=_first_col(cif_data, "name") or "")
+        cards = c2.text_input("Card Numbers", value=_first_col(cif_data, "card") or "", help="Separate multiple cards with /")
+        c1, c2, c3 = st.columns(3)
+        tier1_start = c1.date_input("Tier 1 Start Date", value=None, format="DD/MM/YYYY")
+        contact = c2.text_input("Contact Number", placeholder="Optional")
+        email = c3.text_input("Email Address", placeholder="Optional")
+        prepared = st.form_submit_button("📄 Prepare File", type="primary", width='stretch')
     if prepared:
         password = st.secrets.get("EXPORT_PASSWORD")
         if not password:
             st.error("Export disabled: EXPORT_PASSWORD is not set in Streamlit secrets.")
-            return
-        data, file_name = build_export_cc(cif_data, {**figures, "name": name.strip(), "cards": cards.strip(),
-                                                     "tier1_start": tier1_start, "contact": contact.strip(), "email": email.strip()}, password)
-        st.download_button("📥 Download Excel", data=data, file_name=file_name, on_click="ignore", type="primary",
-                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width='stretch')
+        else:
+            data, file_name = build_export_cc(cif_data, {**figures, "name": name.strip(), "cards": cards.strip(),
+                                                         "tier1_start": tier1_start, "contact": contact.strip(), "email": email.strip()}, password)
+            st.success(f"Ready: {file_name}")
+            st.download_button("📥 Download Excel", data=data, file_name=file_name, on_click="ignore", type="primary",
+                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width='stretch')
 
 def validate_columns(cif_data):
     """Validate that required columns exist for Credit Card calculations"""
