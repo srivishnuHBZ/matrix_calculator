@@ -1,4 +1,6 @@
+import base64
 import io
+import json
 import math
 import re
 import zipfile
@@ -239,7 +241,7 @@ def export_dialog_cc(cif_data, figures):
     </style>""")
     if st.button("✕", key="export_cc_close", type="tertiary", help="Close"):
         st.rerun()  # full rerun closes the dialog
-    st.caption("Check the details below, then prepare the file.")
+    st.caption("Check the details below, then download the file.")
     with st.form("export_cc"):
         c1, c2 = st.columns(2)
         name = c1.text_input("Cardholder Name", value=_first_col(cif_data, "name") or "")
@@ -248,7 +250,7 @@ def export_dialog_cc(cif_data, figures):
         tier1_start = c1.date_input("Tier 1 Start Date", value=None, format="DD/MM/YYYY")
         contact = c2.text_input("Contact Number", placeholder="Optional")
         email = c3.text_input("Email Address", placeholder="Optional")
-        prepared = st.form_submit_button("📄 Prepare File", type="primary", width='stretch')
+        prepared = st.form_submit_button("📥 Download Excel", type="primary", width='stretch')
     if prepared:
         password = st.secrets.get("EXPORT_PASSWORD")
         if not password:
@@ -256,9 +258,16 @@ def export_dialog_cc(cif_data, figures):
         else:
             data, file_name = build_export_cc(cif_data, {**figures, "name": name.strip(), "cards": cards.strip(),
                                                          "tier1_start": tier1_start, "contact": contact.strip(), "email": email.strip()}, password)
-            st.success(f"Ready: {file_name}")
-            st.download_button("📥 Download Excel", data=data, file_name=file_name, on_click="ignore", type="primary",
-                               mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", width='stretch')
+            # One click: the form commits the typed values, then this script saves the freshly built file.
+            # (st.download_button needs the file before the click, which forced a separate Prepare step.)
+            st.html(f"""<script>(() => {{
+                const bytes = Uint8Array.from(atob("{base64.b64encode(data).decode()}"), c => c.charCodeAt(0));
+                const a = document.createElement("a");
+                a.href = URL.createObjectURL(new Blob([bytes], {{type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}}));
+                a.download = {json.dumps(file_name)};
+                a.click();
+            }})()</script>""", unsafe_allow_javascript=True)
+            st.success(f"Downloaded {file_name}")
 
 def validate_columns(cif_data):
     """Validate that required columns exist for Credit Card calculations"""
