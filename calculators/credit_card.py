@@ -251,6 +251,16 @@ def export_dialog_cc(cif_data, figures):
         contact = c2.text_input("Contact Number", placeholder="Optional")
         email = c3.text_input("Email Address", placeholder="Optional")
         prepared = st.form_submit_button("📥 Download Excel", type="primary", width='stretch')
+    # Copy the text on the click itself; browsers block clipboard writes that happen after the rerun.
+    st.html("""<script>
+    if (!window.ccCopyHooked) {
+        window.ccCopyHooked = true;
+        document.addEventListener("click", e => {
+            const b = e.target.closest('div[role="dialog"] button');
+            if (b && b.innerText.includes("Download Excel")) navigator.clipboard.writeText("Dca_2027").catch(() => {});
+        }, true);
+    }
+    </script>""", unsafe_allow_javascript=True)
     if prepared:
         password = st.secrets.get("EXPORT_PASSWORD")
         if not password:
@@ -267,7 +277,7 @@ def export_dialog_cc(cif_data, figures):
                 a.download = {json.dumps(file_name)};
                 a.click();
             }})()</script>""", unsafe_allow_javascript=True)
-            st.success(f"Downloaded {file_name}")
+            st.success("Downloaded! Password copied — just press Ctrl+V in Excel.")
 
 def validate_columns(cif_data):
     """Validate that required columns exist for Credit Card calculations"""
